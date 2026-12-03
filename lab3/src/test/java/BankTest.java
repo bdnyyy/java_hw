@@ -3,6 +3,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -155,6 +156,93 @@ class BankTest {
         assertEquals(1_500, result.finalTotal());
         assertTrue(result.totalPreserved());
         assertEquals(0, result.negativeBalances());
+    }
+
+    @Test
+    @Timeout(value = 15, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void mixedSimulationMatchesJournalAndBalances(@TempDir Path temp) throws Exception {
+        Path file = temp.resolve("mixed.log");
+        TransactionLogger logger = new TransactionLogger(file);
+        int accountCount = 8;
+        int attempts = 3_001;
+        var result = new BankSimulation(logger).run(accountCount, 100, 8, attempts, 1_000,
+                BankSimulation.Mode.MIXED);
+
+        List<String> entries = Files.readAllLines(file);
+        assertEquals(accountCount + attempts, entries.size());
+        List<String> operations = entries.subList(accountCount, entries.size());
+        assertJournalStats(operations, "Пополнение", result.stats(BankSimulation.Operation.DEPOSIT), true);
+        assertJournalStats(operations, "Снятие", result.stats(BankSimulation.Operation.WITHDRAWAL), true);
+        assertJournalStats(operations, "Перевод", result.stats(BankSimulation.Operation.TRANSFER), false);
+        assertEquals(attempts, result.attempts());
+        assertEquals(attempts, result.successful() + result.rejected());
+        assertEquals(attempts, result.statistics().values().stream()
+                .mapToInt(BankSimulation.OperationStats::attempts).sum());
+        assertTrue(operations.stream().map(line -> line.split(" [|] ", 3)[1]).distinct().count() > 1);
+
+        BigInteger expected = BigInteger.valueOf(800)
+                .add(result.stats(BankSimulation.Operation.DEPOSIT).externalAmount())
+                .subtract(result.stats(BankSimulation.Operation.WITHDRAWAL).externalAmount());
+        assertEquals(800, result.initialTotal());
+        assertEquals(expected, result.expectedTotal());
+        assertEquals(expected, result.actualTotal());
+        assertEquals(0, result.negativeBalances());
+        assertTrue(result.balancesCorrect());
+    }
+
+    @Test
+    void appliesConcurrentDepositsWithdrawalsAndOpposingTransfers() throws Exception {
+        Account first = bank.createAccount(10_000);
+        Account second = bank.createAccount(10_000);
+        List<Runnable> operations = List.of(
+                () -> bank.deposit(first.getId(), 3),
+                () -> bank.withdraw(second.getId(), 2),
+                () -> bank.transfer(first.getId(), second.getId(), 1),
+                () -> bank.transfer(second.getId(), first.getId(), 1));
+        CyclicBarrier start = new CyclicBarrier(operations.size());
+        ExecutorService pool = Executors.newFixedThreadPool(operations.size(), task -> {
+            Thread thread = new Thread(task, "mixed-operations");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try {
+            List<Callable<Void>> tasks = new ArrayList<>();
+            for (Runnable operation : operations) {
+                tasks.add(() -> {
+                    start.await();
+                    for (int attempt = 0; attempt < 2_000; attempt++) {
+                        operation.run();
+                    }
+                    return null;
+                });
+            }
+            for (Future<Void> task : pool.invokeAll(tasks, 10, TimeUnit.SECONDS)) {
+                task.get();
+            }
+
+            assertEquals(16_000, first.getBalance());
+            assertEquals(6_000, second.getBalance());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void assertJournalStats(List<String> journal, String label,
+                                           BankSimulation.OperationStats stats, boolean external) {
+        List<String> entries = journal.stream().filter(line -> line.contains("операция=" + label + " |")).toList();
+        List<String> successful = entries.stream().filter(line -> line.contains("результат=выполнена")).toList();
+        assertTrue(stats.attempts() > 0);
+        assertEquals(entries.size(), stats.attempts());
+        assertEquals(successful.size(), stats.successful());
+        assertEquals(entries.stream().filter(line -> line.contains("результат=отклонена")).count(), stats.rejected());
+        BigInteger amount = BigInteger.ZERO;
+        if (external) {
+            for (String line : successful) {
+                int start = line.indexOf("сумма=") + "сумма=".length();
+                amount = amount.add(new BigInteger(line.substring(start, line.indexOf(" коп.", start))));
+            }
+        }
+        assertEquals(amount, stats.externalAmount());
     }
 
     @Test

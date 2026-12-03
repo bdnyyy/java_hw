@@ -87,27 +87,59 @@ public final class Main {
     }
 
     private static void runSimulation(Scanner input, TransactionLogger logger) throws InterruptedException {
+        System.out.println("""
+                1. Только переводы между счетами
+                2. Все виды банковских операций
+                """);
+        BankSimulation.Mode mode = switch (readLine(input, "Выберите режим симуляции: ")) {
+            case "1" -> BankSimulation.Mode.TRANSFERS_ONLY;
+            case "2" -> BankSimulation.Mode.MIXED;
+            default -> throw new IllegalArgumentException("Выберите режим 1 или 2");
+        };
+        boolean mixed = mode == BankSimulation.Mode.MIXED;
         int accounts = readInt(input, "Количество счетов");
         long balance = readAmount(input, "Начальный баланс каждого счёта");
         int threads = readInt(input, "Количество потоков");
-        int attempts = readInt(input, "Общее количество попыток перевода");
-        long maxAmount = readAmount(input, "Максимальная сумма перевода");
-        BankSimulation.Result result = new BankSimulation(logger).run(accounts, balance, threads, attempts, maxAmount);
+        int attempts = readInt(input, mixed ? "Общее количество попыток операций" : "Общее количество попыток перевода");
+        long maxAmount = readAmount(input, mixed ? "Максимальная сумма операции" : "Максимальная сумма перевода");
+        BankSimulation.Result result = new BankSimulation(logger).run(accounts, balance, threads, attempts, maxAmount, mode);
         System.out.printf("""
                 Отчёт о симуляции
                 Счетов: %d
                 Потоков: %d
-                Попыток перевода: %d
+                %s: %d
                 Успешных операций: %d
                 Отклонённых операций: %d
                 Начальная общая сумма: %d коп.
-                Конечная общая сумма: %d коп.
                 Счетов с отрицательным балансом: %d
-                Общая сумма сохранилась: %s
                 Время выполнения: %d мс
-                """, result.accountCount(), result.threadCount(), result.attempts(), result.successful(),
-                result.rejected(), result.initialTotal(), result.finalTotal(), result.negativeBalances(),
-                result.totalPreserved() ? "да" : "нет", result.elapsed().toMillis());
+                """, result.accountCount(), result.threadCount(), mixed ? "Попыток операций" : "Попыток перевода",
+                result.attempts(), result.successful(), result.rejected(), result.initialTotal(),
+                result.negativeBalances(), result.elapsed().toMillis());
+
+        if (mixed) {
+            BankSimulation.OperationStats deposits = result.stats(BankSimulation.Operation.DEPOSIT);
+            BankSimulation.OperationStats withdrawals = result.stats(BankSimulation.Operation.WITHDRAWAL);
+            showOperationStats("Пополнения", deposits);
+            showOperationStats("Снятия", withdrawals);
+            showOperationStats("Переводы", result.stats(BankSimulation.Operation.TRANSFER));
+            System.out.printf("""
+                    Сумма успешных пополнений: %d коп.
+                    Сумма успешных снятий: %d коп.
+                    Ожидаемая конечная сумма: %d коп.
+                    Фактическая конечная сумма: %d коп.
+                    Проверка корректности балансов: %s
+                    """, deposits.externalAmount(), withdrawals.externalAmount(),
+                    result.expectedTotal(), result.actualTotal(), result.balancesCorrect() ? "пройдена" : "не пройдена");
+        } else {
+            System.out.printf("Конечная общая сумма: %d коп.%nОбщая сумма сохранилась: %s%n",
+                    result.actualTotal(), result.totalPreserved() ? "да" : "нет");
+        }
+    }
+
+    private static void showOperationStats(String label, BankSimulation.OperationStats stats) {
+        System.out.printf("%s: попыток %d, успешных %d, отклонённых %d%n",
+                label, stats.attempts(), stats.successful(), stats.rejected());
     }
 
     private static void showJournal(String title, TransactionLogger logger) throws IOException {
