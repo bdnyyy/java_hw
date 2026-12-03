@@ -1,18 +1,23 @@
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class Bank {
-    private final Map<Integer, Account> accounts = new HashMap<>();
-    private int lastId;
+    private final ConcurrentHashMap<Integer, Account> accounts = new ConcurrentHashMap<>();
+    private final AtomicInteger lastId = new AtomicInteger();
 
     public Account createAccount(long initialBalance) {
         if (initialBalance < 0) {
             throw new IllegalArgumentException("Начальный баланс не может быть отрицательным");
         }
-        lastId = Math.incrementExact(lastId);
-        Account account = new Account(lastId, initialBalance);
+        int id = lastId.updateAndGet(previous -> {
+            if (previous == Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Исчерпаны номера счетов");
+            }
+            return previous + 1;
+        });
+        Account account = new Account(id, initialBalance);
         accounts.put(account.getId(), account);
         return account;
     }
